@@ -1,10 +1,11 @@
 import logging
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 
 from app.providers.gemini_provider import GeminiProvider
 from app.providers.groq_provider import GroqProvider
+from app.ratelimit.token_bucket import TokenBucketLimiter
 from app.routing.router import AllProvidersFailed, Router
 from app.schemas import ChatRequest, ChatResponse
 
@@ -22,6 +23,9 @@ router = Router(
     retries=1,
 )
 
+# burst of 5 requests, then 1 request every 5 seconds (low for easy testing)
+limiter = TokenBucketLimiter(capacity=5, refill_per_sec=0.2)
+
 
 @app.get("/health")
 def health():
@@ -29,7 +33,18 @@ def health():
 
 
 @app.post("/v1/chat/completions", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, request: Request):
+    # identify the client by API key header, or by IP address if none is sent
+    client_id = request.headers.get("x-api-key") or (
+        request.client.host if request.client else "unknown"
+    )
+    allowed, retry_after = limiter.allow(client_id)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded",
+            headers={"Retry-After": str(int(retry_after) + 1)},
+        )
     try:
         return await router.complete(req)
     except AllProvidersFailed as e:
