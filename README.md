@@ -10,20 +10,24 @@ next provider when one fails, times out, or is rate-limited.
 
 Apps that depend on a single LLM provider go down when that provider does.
 Waypoint sits in front of the providers, so the app talks to one API and the
-gateway handles retries and failover.
+gateway handles retries, failover, rate limiting and monitoring.
 
 ## How it works
 
 ```
 Client --> Waypoint gateway --> Groq (primary)
-                            --> Google Gemini (secondary)
+            |                --> Google Gemini (secondary)
+            |-- rate limiter (token bucket)
+            |-- /metrics (Prometheus)
 ```
 
 1. The client sends an OpenAI-style request to `POST /v1/chat/completions`.
-2. The router tries the first provider with a timeout.
-3. On an error or timeout, it retries with exponential backoff.
-4. If retries are used up, it falls back to the next provider.
-5. If every provider fails, the gateway returns a `502` listing each provider's error.
+2. The rate limiter checks the client's token bucket. An empty bucket returns
+   `429` with a `Retry-After` header.
+3. The router tries the first provider with a timeout.
+4. On an error or timeout, it retries with exponential backoff.
+5. If retries are used up, it falls back to the next provider.
+6. If every provider fails, the gateway returns a `502` listing each provider's error.
 
 Each provider implements one interface (`complete(request) -> response`), so a
 new backend can be added without changing the API or the router. The Gemini
@@ -38,20 +42,23 @@ Done:
 - Fallback router with per-attempt timeouts, retries and exponential backoff
 - Failover verified by disabling the primary provider (invalid key) and
   confirming that the secondary answers
+- Per-client rate limiting with a token bucket (in-memory), HTTP 429 with `Retry-After`
+- Prometheus metrics at `/metrics`: per-provider request counts by outcome,
+  latency histograms, fallback counter, rate-limit counter
+- Unit tests for the token bucket (`python -m pytest -v`)
 - Provider errors are logged with the provider's own error message
 
 Planned:
-- Per-key rate limiting (token bucket)
-- Prometheus metrics and Grafana dashboard (latency, errors, token usage)
+- Move rate limiting to Redis so limits are shared across instances and survive restarts
+- Docker Compose setup with Prometheus and Grafana dashboard
 - Local Ollama provider as a last-resort fallback
-- Docker Compose setup
 - Load test that disables a provider mid-run and records the failover
 
 ## Project structure
 
 ```
 app/
-  main.py                    FastAPI app and router setup
+  main.py                    FastAPI app, rate limiting, /metrics
   schemas.py                 Request and response models
   providers/
     base.py                  Provider interface
@@ -59,7 +66,13 @@ app/
     gemini_provider.py       Gemini adapter
     fake.py                  Fake provider for simulating failures
   routing/
-    router.py                Fallback, retries, backoff and timeouts
+    router.py                Fallback, retries, backoff, timeouts, metrics
+  ratelimit/
+    token_bucket.py          In-memory token bucket
+  observability/
+    metrics.py               Prometheus counters and histograms
+tests/
+  test_ratelimit.py          Token bucket tests
 ```
 
 ## Run locally
@@ -72,7 +85,7 @@ git clone https://github.com/sakshhii95/Waypoint-LLM-Gateway.git
 cd Waypoint-LLM-Gateway
 python -m venv .venv
 .venv\Scripts\activate
-pip install fastapi uvicorn httpx pydantic python-dotenv
+pip install fastapi uvicorn httpx pydantic python-dotenv prometheus-client pytest
 ```
 
 Create a `.env` file in the project root:
@@ -95,6 +108,7 @@ Open http://127.0.0.1:8000/docs and try `POST /v1/chat/completions` with:
 ```
 
 The response includes a `provider` field showing which provider answered.
+Metrics are at http://127.0.0.1:8000/metrics.
 
 ## Try the failover
 
@@ -102,10 +116,19 @@ The response includes a `provider` field showing which provider answered.
 2. Send the same request.
 3. The log shows Groq failing and `Falling back from groq`, and the response
    comes back with `"provider": "gemini"`.
+4. Open `/metrics`: `gateway_provider_requests_total{outcome="error",provider="groq"}`
+   and `gateway_fallbacks_total{provider="groq"}` have increased.
+
+## Try the rate limit
+
+The default limit is a burst of 5 requests, then one request every 5 seconds per
+client. Send 6 requests quickly: the sixth returns `429 Rate limit exceeded`.
 
 ## Notes
 
 - Model names are set in each provider class. Providers retire models often, so
   change the default if you get a `404` (the error text from the provider
   appears in the log).
+- Rate limit buckets and metrics live in memory and reset when the server
+  restarts. Redis is planned for the rate limiter.
 - `.env` is listed in `.gitignore`. Never commit API keys.

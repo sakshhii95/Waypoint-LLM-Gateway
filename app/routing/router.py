@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import time
 
+from app.observability.metrics import FALLBACKS, PROVIDER_LATENCY, PROVIDER_REQUESTS
 from app.providers.base import Provider
 from app.schemas import ChatRequest, ChatResponse
 
@@ -23,11 +25,17 @@ class Router:
         errors: dict[str, str] = {}
         for provider in self.providers:
             for attempt in range(self.retries + 1):
+                start = time.perf_counter()
                 try:
-                    return await asyncio.wait_for(
+                    result = await asyncio.wait_for(
                         provider.complete(request), timeout=self.timeout
                     )
+                    PROVIDER_LATENCY.labels(provider.name).observe(time.perf_counter() - start)
+                    PROVIDER_REQUESTS.labels(provider.name, "success").inc()
+                    return result
                 except Exception as e:
+                    PROVIDER_LATENCY.labels(provider.name).observe(time.perf_counter() - start)
+                    PROVIDER_REQUESTS.labels(provider.name, "error").inc()
                     errors[provider.name] = str(e) or type(e).__name__
                     logger.warning(
                         "%s failed (attempt %d): %s",
@@ -35,5 +43,6 @@ class Router:
                     )
                     if attempt < self.retries:
                         await asyncio.sleep(0.2 * 2**attempt)  # backoff: 0.2s, 0.4s...
+            FALLBACKS.labels(provider.name).inc()
             logger.warning("Falling back from %s", provider.name)
         raise AllProvidersFailed(errors)

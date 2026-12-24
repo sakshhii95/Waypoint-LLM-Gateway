@@ -1,8 +1,10 @@
 import logging
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app.observability.metrics import RATE_LIMITED
 from app.providers.gemini_provider import GeminiProvider
 from app.providers.groq_provider import GroqProvider
 from app.ratelimit.token_bucket import TokenBucketLimiter
@@ -32,6 +34,11 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/metrics")
+def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
 @app.post("/v1/chat/completions", response_model=ChatResponse)
 async def chat(req: ChatRequest, request: Request):
     # identify the client by API key header, or by IP address if none is sent
@@ -40,6 +47,7 @@ async def chat(req: ChatRequest, request: Request):
     )
     allowed, retry_after = limiter.allow(client_id)
     if not allowed:
+        RATE_LIMITED.inc()
         raise HTTPException(
             status_code=429,
             detail="Rate limit exceeded",
