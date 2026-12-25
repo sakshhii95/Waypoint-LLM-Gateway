@@ -15,10 +15,19 @@ gateway handles retries, failover, rate limiting and monitoring.
 ## How it works
 
 ```
-Client --> Waypoint gateway --> Groq (primary)
-            |                --> Google Gemini (secondary)
-            |-- rate limiter (token bucket)
-            |-- /metrics --> Prometheus --> Grafana
+```mermaid
+flowchart LR
+    C[Client] --> API[FastAPI gateway<br/>main.py]
+    API --> RL{Rate limiter<br/>token bucket}
+    RL -- empty bucket --> R429[429 Too Many Requests]
+    RL -- allowed --> RT[Fallback router<br/>timeouts, retries, backoff]
+    RT --> G[Groq provider]
+    RT -. fallback .-> M[Gemini provider]
+    G --> GA[(Groq API)]
+    M --> MA[(Gemini API)]
+    RT -. records attempts .-> MET[Prometheus metrics<br/>/metrics]
+    MET --> P[Prometheus] --> GR[Grafana dashboard]
+```
 ```
 
 1. The client sends an OpenAI-style request to `POST /v1/chat/completions`.
