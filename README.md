@@ -139,6 +139,7 @@ Try it in the Swagger UI with:
 The response includes a `provider` field showing which provider answered.
 
 ### Grafana dashboard
+![Grafana dashboard during a simulated Groq outage](docs/dashboard.png)
 
 1. Add a Prometheus data source with the URL `http://prometheus:9090`.
 2. Add panels with these queries:
@@ -149,6 +150,7 @@ The response includes a `provider` field showing which provider answered.
 | Fallbacks | `sum by (provider) (rate(gateway_fallbacks_total[1m]))` |
 | Average latency | `sum by (provider) (rate(gateway_provider_latency_seconds_sum[1m])) / sum by (provider) (rate(gateway_provider_latency_seconds_count[1m]))` |
 | Rate-limited requests | `sum(rate(gateway_rate_limited_total[1m]))` |
+
 
 ## Run without Docker
 
